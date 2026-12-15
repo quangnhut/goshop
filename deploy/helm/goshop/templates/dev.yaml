@@ -1,0 +1,126 @@
+{{- /* Stand-ins for managed services, for local clusters and demos. */}}
+{{- define "goshop.dev" }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .name }}
+  labels: {{- include "goshop.labels" .root | nindent 4 }}
+spec:
+  selector: { app.kubernetes.io/name: {{ .name }}, app.kubernetes.io/part-of: goshop }
+  ports:
+    {{- range .ports }}
+    - { name: "p{{ . }}", port: {{ . }} }
+    {{- end }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .name }}
+  labels: {{- include "goshop.labels" .root | nindent 4 }}
+spec:
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app.kubernetes.io/name: {{ .name }}, app.kubernetes.io/part-of: goshop }
+  template:
+    metadata:
+      labels: {{- include "goshop.labels" .root | nindent 8 }}
+        app.kubernetes.io/name: {{ .name }}
+      annotations:
+        checksum/config: {{ .config | default "" | sha256sum }}
+    spec:
+      enableServiceLinks: false
+      {{- if .serviceAccount }}
+      serviceAccountName: {{ .serviceAccount }}
+      {{- else }}
+      automountServiceAccountToken: false
+      {{- end }}
+      containers:
+        - name: {{ .name }}
+          image: {{ .image }}
+          {{- with .env }}
+          env:
+            {{- range $k, $v := . }}
+            - { name: {{ $k }}, value: {{ $v | quote }} }
+            {{- end }}
+          {{- end }}
+          {{- with .ready }}
+          readinessProbe: {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            {{- range $path, $file := .files }}
+            - { name: config, mountPath: {{ $path }}, subPath: {{ $file }} }
+            {{- end }}
+            {{- with .data }}
+            - { name: data, mountPath: {{ . }} }
+            {{- end }}
+      volumes:
+        {{- if .files }}
+        - { name: config, configMap: { name: dev-config } }
+        {{- end }}
+        {{- if .data }}
+        - { name: data, persistentVolumeClaim: { claimName: {{ .name }} } }
+        {{- end }}
+{{- end }}
+
+{{- if or .Values.postgres.enabled .Values.observability.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: dev-config
+  labels: {{- include "goshop.labels" . | nindent 4 }}
+data:
+  {{- range $path, $_ := .Files.Glob "files/*" }}
+  {{ base $path }}: {{ $.Files.Get $path | toJson }}
+  {{- end }}
+{{- end }}
+{{- if .Values.postgres.enabled }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: postgres
+  labels: {{- include "goshop.labels" . | nindent 4 }}
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: { requests: { storage: 1Gi } }
+{{- include "goshop.dev" (dict "root" . "name" "postgres" "image" "postgres:17" "ports" (list 5432)
+  "env" (dict "POSTGRES_PASSWORD" "dev-only" "PGDATA" "/var/lib/postgresql/data/pgdata")
+  "files" (dict "/docker-entrypoint-initdb.d/init.sql" "init.sql") "data" "/var/lib/postgresql/data"
+  "ready" (dict "exec" (dict "command" (list "pg_isready" "-h" "127.0.0.1" "-U" "postgres")) "periodSeconds" 2)) }}
+{{- end }}
+{{- if .Values.mailpit.enabled }}
+{{- include "goshop.dev" (dict "root" . "name" "mailpit" "image" "axllent/mailpit:v1.35.1" "ports" (list 1025 8025)) }}
+{{- end }}
+{{- if .Values.observability.enabled }}
+{{- include "goshop.dev" (dict "root" . "name" "jaeger" "image" "jaegertracing/jaeger:2.23.0" "ports" (list 4317 16686)) }}
+{{- include "goshop.dev" (dict "root" . "name" "prometheus" "image" "prom/prometheus:v3.17.0" "ports" (list 9090) "serviceAccount" "prometheus"
+  "config" (print (.Files.Get "files/prometheus.yml") (.Files.Get "files/alerts.yml"))
+  "files" (dict "/etc/prometheus/prometheus.yml" "prometheus.yml" "/etc/prometheus/alerts.yml" "alerts.yml")) }}
+{{- include "goshop.dev" (dict "root" . "name" "grafana" "image" "grafana/grafana:13.4.0" "ports" (list 3000)
+  "config" (.Files.Get "files/dashboard.json")
+  "env" (dict "GF_AUTH_ANONYMOUS_ENABLED" "true" "GF_AUTH_ANONYMOUS_ORG_ROLE" "Viewer" "GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH" "/var/lib/grafana/dashboards/goshop.json")
+  "files" (dict "/etc/grafana/provisioning/datasources/goshop.yml" "datasources.yml" "/etc/grafana/provisioning/dashboards/goshop.yml" "dashboards.yml" "/var/lib/grafana/dashboards/goshop.json" "dashboard.json")) }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: prometheus
+  labels: {{- include "goshop.labels" . | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: prometheus
+  labels: {{- include "goshop.labels" . | nindent 4 }}
+rules:
+  - { apiGroups: [""], resources: [pods], verbs: [get, list, watch] }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: prometheus
+  labels: {{- include "goshop.labels" . | nindent 4 }}
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: prometheus }
+subjects: [{ kind: ServiceAccount, name: prometheus, namespace: {{ .Release.Namespace }} }]
+{{- end }}

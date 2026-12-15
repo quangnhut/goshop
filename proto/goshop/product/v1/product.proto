@@ -1,0 +1,145 @@
+syntax = "proto3";
+
+package goshop.product.v1;
+
+import "google/protobuf/empty.proto";
+import "google/protobuf/timestamp.proto";
+
+// ProductService owns the catalog and is the only writer of stock.
+service ProductService {
+  rpc ListCategories(ListCategoriesRequest) returns (ListCategoriesResponse);
+  rpc GetCategory(GetCategoryRequest) returns (Category);
+  rpc CreateCategory(CreateCategoryRequest) returns (Category);
+  rpc UpdateCategory(UpdateCategoryRequest) returns (Category);
+  rpc DeleteCategory(DeleteCategoryRequest) returns (google.protobuf.Empty);
+
+  rpc ListProducts(ListProductsRequest) returns (ListProductsResponse);
+  rpc GetProduct(GetProductRequest) returns (Product);
+  rpc CreateProduct(CreateProductRequest) returns (Product);
+  rpc UpdateProduct(UpdateProductRequest) returns (Product);
+  rpc DeleteProduct(DeleteProductRequest) returns (google.protobuf.Empty);
+  // AdjustStock applies a relative change, so it cannot overwrite a
+  // concurrent sale the way setting an absolute value would.
+  rpc AdjustStock(AdjustStockRequest) returns (Product);
+
+  // ReserveStock takes stock for every line or for none of them. It is
+  // idempotent per order_id.
+  rpc ReserveStock(ReserveStockRequest) returns (ReserveStockResponse);
+  // ReleaseStock returns an order's stock. It is idempotent, and it also blocks
+  // a reservation for the same order that arrives late.
+  rpc ReleaseStock(ReleaseStockRequest) returns (google.protobuf.Empty);
+}
+
+message Category {
+  string id = 1;
+  string name = 2;
+  string slug = 3;
+}
+
+message ListCategoriesRequest {}
+
+message ListCategoriesResponse {
+  repeated Category categories = 1;
+}
+
+message GetCategoryRequest {
+  string id = 1;
+}
+
+message CreateCategoryRequest {
+  string name = 1;
+  string slug = 2;
+}
+
+message UpdateCategoryRequest {
+  string id = 1;
+  string name = 2;
+  string slug = 3;
+}
+
+message DeleteCategoryRequest {
+  string id = 1;
+}
+
+message Product {
+  string id = 1;
+  string category_id = 2;
+  string name = 3;
+  string description = 4;
+  // Price in the smallest currency unit.
+  int64 price = 5;
+  int32 stock = 6;
+  google.protobuf.Timestamp created_at = 7;
+  google.protobuf.Timestamp updated_at = 8;
+}
+
+message ListProductsRequest {
+  // Category slug.
+  optional string category = 1;
+  optional int64 min_price = 2;
+  optional int64 max_price = 3;
+  // Case-insensitive match on the product name.
+  optional string query = 4;
+  int32 page = 5;
+  int32 limit = 6;
+}
+
+message ListProductsResponse {
+  repeated Product products = 1;
+  int64 total = 2;
+}
+
+message GetProductRequest {
+  string id = 1;
+}
+
+message CreateProductRequest {
+  string category_id = 1;
+  string name = 2;
+  string description = 3;
+  int64 price = 4;
+  int32 stock = 5;
+}
+
+message UpdateProductRequest {
+  string id = 1;
+  string category_id = 2;
+  string name = 3;
+  string description = 4;
+  int64 price = 5;
+}
+
+message DeleteProductRequest {
+  string id = 1;
+}
+
+message AdjustStockRequest {
+  string id = 1;
+  int32 delta = 2;
+}
+
+message StockItem {
+  string product_id = 1;
+  int32 quantity = 2;
+}
+
+message ReserveStockRequest {
+  string order_id = 1;
+  repeated StockItem items = 2;
+}
+
+// ReservedItem is a snapshot of the product at the time of sale.
+message ReservedItem {
+  string product_id = 1;
+  string name = 2;
+  int64 unit_price = 3;
+  int32 quantity = 4;
+}
+
+message ReserveStockResponse {
+  repeated ReservedItem items = 1;
+}
+
+message ReleaseStockRequest {
+  string order_id = 1;
+}

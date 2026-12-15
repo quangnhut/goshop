@@ -1,0 +1,75 @@
+# Production defaults. See values-local.yaml for a laptop cluster.
+image:
+  # Images are <repository>/<service>:<tag>.
+  repository: ghcr.io/quangnhut/goshop
+  tag: ""  # required: an exact commit SHA
+  pullPolicy: IfNotPresent
+  pullSecrets: []
+
+# Secret with the keys listed under "secrets" below. The chart creates it only from
+# devSecrets, which is meant for local clusters.
+secretName: goshop-secrets
+devSecrets: {}
+
+appEnv: production
+otlpEndpoint: ""  # for example http://jaeger:4317
+traceSampling: "0.1"  # share of requests that are traced
+
+services:
+  gateway:
+    port: 8080
+    env:
+      USER_ADDR: dns:///user:50051
+      PRODUCT_ADDR: dns:///product:50051
+      ORDER_ADDR: dns:///order:50051
+      CORS_ALLOWED_ORIGINS: ""
+      TRUSTED_PROXIES: "1"  # the ingress controller
+      AUTH_RATE_PER_MINUTE: "10"
+    secrets: { JWT_PUBLIC_KEY: JWT_PUBLIC_KEY, INTERNAL_AUTH_SECRET: INTERNAL_AUTH_SECRET }
+    replicas: { min: 2, max: 6 }
+    resources: { requests: { cpu: 100m, memory: 64Mi }, limits: { memory: 256Mi } }
+  user:
+    port: 50051
+    migrate: true
+    secrets: { DATABASE_URL: USER_DATABASE_URL, JWT_PRIVATE_KEY: JWT_PRIVATE_KEY, INTERNAL_AUTH_SECRET: INTERNAL_AUTH_SECRET }
+    migrateSecrets: { ADMIN_EMAIL: ADMIN_EMAIL, ADMIN_PASSWORD: ADMIN_PASSWORD }
+    replicas: { min: 2, max: 6 }
+    resources: { requests: { cpu: 100m, memory: 64Mi }, limits: { memory: 256Mi } }
+  product:
+    port: 50051
+    migrate: true
+    secrets: { DATABASE_URL: PRODUCT_DATABASE_URL, REDIS_URL: REDIS_URL, INTERNAL_AUTH_SECRET: INTERNAL_AUTH_SECRET }
+    replicas: { min: 2, max: 6 }
+    resources: { requests: { cpu: 100m, memory: 64Mi }, limits: { memory: 256Mi } }
+  order:
+    port: 50051
+    migrate: true
+    env: { PRODUCT_ADDR: "dns:///product:50051" }
+    secrets: { DATABASE_URL: ORDER_DATABASE_URL, REDIS_URL: REDIS_URL, INTERNAL_AUTH_SECRET: INTERNAL_AUTH_SECRET }
+    replicas: { min: 2, max: 6 }
+    resources: { requests: { cpu: 100m, memory: 64Mi }, limits: { memory: 256Mi } }
+  worker:
+    env: { ORDER_ADDR: "dns:///order:50051", USER_ADDR: "dns:///user:50051", SMTP_ADDR: "", SMTP_FROM: orders@goshop.local }
+    secrets: { REDIS_URL: REDIS_URL, INTERNAL_AUTH_SECRET: INTERNAL_AUTH_SECRET }
+    optionalSecrets: { SMTP_USERNAME: SMTP_USERNAME, SMTP_PASSWORD: SMTP_PASSWORD }
+    replicas: { min: 2 }  # no max: not autoscaled, because CPU says little about queue length
+    resources: { requests: { cpu: 50m, memory: 64Mi }, limits: { memory: 256Mi } }
+
+ingress:
+  enabled: true
+  className: traefik
+  host: ""
+  # Set to an email address to get a certificate from Let's Encrypt. Needs cert-manager.
+  letsEncryptEmail: ""
+
+networkPolicy: true
+
+redis:
+  enabled: true
+  storage: 1Gi
+postgres:
+  enabled: false  # development only; production uses a managed database
+mailpit:
+  enabled: false
+observability:
+  enabled: false  # Prometheus, Grafana and Jaeger without persistent storage

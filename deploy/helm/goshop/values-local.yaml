@@ -1,0 +1,31 @@
+# A complete, self-contained install for k3d: make k8s-up
+# The secrets below are public and only work with appEnv: development.
+image:
+  repository: goshop
+appEnv: development
+otlpEndpoint: http://jaeger:4317
+traceSampling: "1"
+services:
+  worker:
+    env: { SMTP_ADDR: "mailpit:1025" }
+postgres: { enabled: true }
+mailpit: { enabled: true }
+observability: { enabled: true }
+devSecrets:
+  USER_DATABASE_URL: postgres://user_svc:dev-only@postgres:5432/users
+  PRODUCT_DATABASE_URL: postgres://product_svc:dev-only@postgres:5432/products
+  ORDER_DATABASE_URL: postgres://order_svc:dev-only@postgres:5432/orders
+  REDIS_URL: redis://redis:6379/0
+  ADMIN_EMAIL: admin@goshop.local
+  ADMIN_PASSWORD: admin-dev-only
+  INTERNAL_AUTH_SECRET: dev-only-internal-secret-0123456789abcdef
+  JWT_PUBLIC_KEY: |
+    dev-only key
+    -----BEGIN PUBLIC KEY-----
+    MCowBQYDK2VwAyEAu1G8X4OsKsfLmKnTrGmk1tf5fr76rmeiq2hIAPpmjKc=
+    -----END PUBLIC KEY-----
+  JWT_PRIVATE_KEY: |
+    dev-only key
+    -----BEGIN PRIVATE KEY-----
+    MC4CAQAwBQYDK2VwBCIEIEqwNjsFsjwSZ8Tp6FQ7fAiVFe+4+Tm3dBUds+tIIMWo
+    -----END PRIVATE KEY-----

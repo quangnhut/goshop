@@ -1,0 +1,8 @@
+/bin/
+/dist/
+*.out
+.env
+.terraform/
+*.tfstate*
+*.tfvars
+!*.tfvars.example

@@ -1,0 +1,7 @@
+apiVersion: v2
+name: goshop
+description: The GoShop services. Install one release per namespace.
+type: application
+version: 0.1.0
+appVersion: dev
+kubeVersion: ">=1.30.0-0"

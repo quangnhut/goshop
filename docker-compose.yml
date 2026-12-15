@@ -1,0 +1,154 @@
+# The whole shop: docker compose up --build
+# API http://localhost:8080 (docs at /swagger/index.html), emails http://localhost:8025
+#
+# The keys and passwords below are public. Services refuse "dev-only" secrets unless
+# APP_ENV=development.
+name: goshop
+
+x-service: &service
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+
+x-env: &env
+  APP_ENV: development
+  INTERNAL_AUTH_SECRET: dev-only-internal-secret-0123456789abcdef
+
+x-migrate: &migrate
+  command: [migrate]
+  restart: on-failure
+  healthcheck: { disable: true }
+  depends_on:
+    postgres: { condition: service_healthy }
+
+services:
+  gateway:
+    <<: *service
+    image: goshop/gateway
+    build: { context: ., args: { SERVICE: gateway } }
+    ports: ["8080:8080"]
+    environment:
+      <<: *env
+      USER_ADDR: user:50051
+      PRODUCT_ADDR: product:50051
+      ORDER_ADDR: order:50051
+      CORS_ALLOWED_ORIGINS: http://localhost:3000,http://localhost:5173
+      JWT_PUBLIC_KEY: |
+        dev-only key
+        -----BEGIN PUBLIC KEY-----
+        MCowBQYDK2VwAyEAu1G8X4OsKsfLmKnTrGmk1tf5fr76rmeiq2hIAPpmjKc=
+        -----END PUBLIC KEY-----
+    depends_on:
+      user: { condition: service_healthy }
+      product: { condition: service_healthy }
+      order: { condition: service_healthy }
+
+  user:
+    <<: *service
+    image: goshop/user
+    build: { context: ., args: { SERVICE: user } }
+    environment:
+      <<: *env
+      DATABASE_URL: postgres://user_svc:dev-only@postgres:5432/users
+      JWT_PRIVATE_KEY: |
+        dev-only key
+        -----BEGIN PRIVATE KEY-----
+        MC4CAQAwBQYDK2VwBCIEIEqwNjsFsjwSZ8Tp6FQ7fAiVFe+4+Tm3dBUds+tIIMWo
+        -----END PRIVATE KEY-----
+    depends_on:
+      user-migrate: { condition: service_completed_successfully }
+
+  user-migrate:
+    <<: *migrate
+    image: goshop/user
+    build: { context: ., args: { SERVICE: user } }
+    environment:
+      DATABASE_URL: postgres://user_svc:dev-only@postgres:5432/users
+      ADMIN_EMAIL: admin@goshop.local
+      ADMIN_PASSWORD: admin-dev-only
+
+  product:
+    <<: *service
+    image: goshop/product
+    build: { context: ., args: { SERVICE: product } }
+    environment:
+      <<: *env
+      DATABASE_URL: postgres://product_svc:dev-only@postgres:5432/products
+      REDIS_URL: redis://redis:6379/0
+    depends_on:
+      product-migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+
+  product-migrate:
+    <<: *migrate
+    image: goshop/product
+    build: { context: ., args: { SERVICE: product } }
+    environment:
+      DATABASE_URL: postgres://product_svc:dev-only@postgres:5432/products
+
+  order:
+    <<: *service
+    image: goshop/order
+    build: { context: ., args: { SERVICE: order } }
+    environment:
+      <<: *env
+      DATABASE_URL: postgres://order_svc:dev-only@postgres:5432/orders
+      REDIS_URL: redis://redis:6379/0
+      PRODUCT_ADDR: product:50051
+    depends_on:
+      order-migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+
+  order-migrate:
+    <<: *migrate
+    image: goshop/order
+    build: { context: ., args: { SERVICE: order } }
+    environment:
+      DATABASE_URL: postgres://order_svc:dev-only@postgres:5432/orders
+
+  worker:
+    <<: *service
+    image: goshop/worker
+    build: { context: ., args: { SERVICE: worker } }
+    environment:
+      <<: *env
+      REDIS_URL: redis://redis:6379/0
+      ORDER_ADDR: order:50051
+      USER_ADDR: user:50051
+      SMTP_ADDR: mailpit:1025
+    depends_on:
+      redis: { condition: service_healthy }
+      order: { condition: service_healthy }
+      user: { condition: service_healthy }
+
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_PASSWORD: dev-only
+    volumes:
+      - postgres:/var/lib/postgresql/data
+      - ./deploy/helm/goshop/files/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      # TCP, because during initialisation the server only listens on its socket.
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, postgres]
+      interval: 2s
+      retries: 30
+
+  redis:
+    image: redis:8.12.2-alpine
+    # The append-only file keeps queued events across restarts.
+    command: [redis-server, --appendonly, "yes", --aof-load-corrupt-tail-max-size, "65536"]
+    volumes: [redis:/data]
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 2s
+      retries: 30
+
+  mailpit:
+    image: axllent/mailpit:v1.35.1
+    ports: ["127.0.0.1:8025:8025"]
+
+volumes:
+  postgres:
+  redis:

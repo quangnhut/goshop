@@ -1,0 +1,21 @@
+groups:
+  - name: goshop
+    rules:
+      - alert: ServiceDown
+        expr: up{job="goshop"} == 0
+        for: 2m
+        annotations: { summary: "{{ $labels.service }} is not answering scrapes" }
+      - alert: HighErrorRate
+        expr: |
+          sum(rate(goshop_http_request_duration_seconds_count{status=~"5.."}[5m]))
+            / sum(rate(goshop_http_request_duration_seconds_count[5m])) > 0.02
+        for: 5m
+        annotations: { summary: "More than 2% of API requests fail" }
+      - alert: SlowAPI
+        expr: histogram_quantile(0.95, sum by (le) (rate(goshop_http_request_duration_seconds_bucket[5m]))) > 0.5
+        for: 10m
+        annotations: { summary: "API p95 latency is above 500 ms" }
+      - alert: DeadLetters
+        expr: max(goshop_dead_letters) > 0
+        for: 5m
+        annotations: { summary: "Events failed for good. Run: worker dlq list, then worker dlq replay" }

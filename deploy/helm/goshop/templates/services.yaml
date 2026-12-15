@@ -1,0 +1,143 @@
+{{- $root := . }}
+{{- $tag := required "image.tag is required" .Values.image.tag }}
+{{- range $name, $svc := .Values.services }}
+{{- $image := printf "%s/%s:%s" $root.Values.image.repository $name (toString $tag) }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels: {{- include "goshop.labels" $root | nindent 4 }}
+    app.kubernetes.io/name: {{ $name }}
+spec:
+  {{- if not $svc.replicas.max }}
+  replicas: {{ $svc.replicas.min }}
+  {{- end }}
+  revisionHistoryLimit: 3
+  strategy:
+    rollingUpdate: { maxUnavailable: 0, maxSurge: 1 }
+  selector:
+    matchLabels: { app.kubernetes.io/name: {{ $name }}, app.kubernetes.io/part-of: goshop }
+  template:
+    metadata:
+      labels: {{- include "goshop.labels" $root | nindent 8 }}
+        app.kubernetes.io/name: {{ $name }}
+      annotations:
+        prometheus.io/scrape: "true"
+        {{- with $root.Values.devSecrets }}
+        checksum/secrets: {{ toJson . | sha256sum }}
+        {{- end }}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      # preStop (5s) plus the app's own 20s shutdown timeout, and some margin.
+      terminationGracePeriodSeconds: 40
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile: { type: RuntimeDefault }
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels: { app.kubernetes.io/name: {{ $name }} }
+      {{- with $root.Values.image.pullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- if $svc.migrate }}
+      initContainers:
+        # Every new pod runs this; a database lock lets only one migrate at a time.
+        - name: migrate
+          image: {{ $image }}
+          imagePullPolicy: {{ $root.Values.image.pullPolicy }}
+          args: [migrate]
+          env: {{- include "goshop.secretEnv" (dict "keys" (dict "DATABASE_URL" $svc.secrets.DATABASE_URL) "secret" $root.Values.secretName) | nindent 12 }}
+            {{- include "goshop.secretEnv" (dict "keys" $svc.migrateSecrets "secret" $root.Values.secretName) | nindent 12 }}
+          resources: {{- toYaml $svc.resources | nindent 12 }}
+          securityContext: {{- include "goshop.containerSecurity" $root | nindent 12 }}
+      {{- end }}
+      containers:
+        - name: {{ $name }}
+          image: {{ $image }}
+          imagePullPolicy: {{ $root.Values.image.pullPolicy }}
+          env:
+            - { name: APP_ENV, value: {{ $root.Values.appEnv | quote }} }
+            {{- with $root.Values.otlpEndpoint }}
+            - { name: OTEL_EXPORTER_OTLP_ENDPOINT, value: {{ . | quote }} }
+            - { name: OTEL_TRACES_SAMPLER, value: parentbased_traceidratio }
+            - { name: OTEL_TRACES_SAMPLER_ARG, value: {{ $root.Values.traceSampling | quote }} }
+            {{- end }}
+            {{- range $k, $v := $svc.env }}
+            - { name: {{ $k }}, value: {{ $v | quote }} }
+            {{- end }}
+            {{- include "goshop.secretEnv" (dict "keys" $svc.secrets "secret" $root.Values.secretName) | nindent 12 }}
+            {{- include "goshop.secretEnv" (dict "keys" $svc.optionalSecrets "secret" $root.Values.secretName "optional" true) | nindent 12 }}
+          ports:
+            - { name: ops, containerPort: 9090 }
+            {{- with $svc.port }}
+            - { name: main, containerPort: {{ . }} }
+            {{- end }}
+          startupProbe:
+            httpGet: { path: /healthz, port: ops }
+            periodSeconds: 1
+            failureThreshold: 30
+          livenessProbe:
+            httpGet: { path: /healthz, port: ops }
+            periodSeconds: 10
+            timeoutSeconds: 3
+          readinessProbe:
+            httpGet: { path: /readyz, port: ops }
+            periodSeconds: 3
+            timeoutSeconds: 3
+            failureThreshold: 2
+          lifecycle:
+            # Keep serving while load balancers and clients forget this pod.
+            preStop: { sleep: { seconds: 5 } }
+          resources: {{- toYaml $svc.resources | nindent 12 }}
+          securityContext: {{- include "goshop.containerSecurity" $root | nindent 12 }}
+{{- if $svc.port }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels: {{- include "goshop.labels" $root | nindent 4 }}
+    app.kubernetes.io/name: {{ $name }}
+spec:
+  {{- if ne $name "gateway" }}
+  # Headless: gRPC clients see every pod and balance calls themselves. Through a normal
+  # Service, one long-lived connection would send all calls to a single pod.
+  clusterIP: None
+  {{- end }}
+  selector: { app.kubernetes.io/name: {{ $name }}, app.kubernetes.io/part-of: goshop }
+  ports:
+    - { name: main, port: {{ $svc.port }}, targetPort: main }
+{{- end }}
+{{- if $svc.replicas.max }}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: {{ $name }}
+  labels: {{- include "goshop.labels" $root | nindent 4 }}
+spec:
+  scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: {{ $name }} }
+  minReplicas: {{ $svc.replicas.min }}
+  maxReplicas: {{ $svc.replicas.max }}
+  metrics:
+    - type: Resource
+      resource: { name: cpu, target: { type: Utilization, averageUtilization: 70 } }
+{{- end }}
+{{- if gt (int $svc.replicas.min) 1 }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $name }}
+  labels: {{- include "goshop.labels" $root | nindent 4 }}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels: { app.kubernetes.io/name: {{ $name }}, app.kubernetes.io/part-of: goshop }
+{{- end }}
+{{- end }}
